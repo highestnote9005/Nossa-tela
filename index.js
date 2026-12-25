@@ -39,7 +39,6 @@ const ROOM_TIMEOUT_MS = 12000; /* tempo para criar a sessão */
 const JOIN_TIMEOUT_MS = 12000; /* tempo para achar a sessão ao entrar */
 const TOAST_MS = 2600; /* quanto tempo o aviso rápido fica na tela */
 const CONTROLS_HIDE_MS = 2800; /* controles do player somem após este tempo parado */
-const POWER_ON_MS = 2000; /* duração do efeito de "ligar a tela" */
 const RECONNECT_DELAY_MS = 2000; /* pausa antes de tentar reconectar */
 const MAX_RECONNECTS = 4; /* tentativas automáticas depois que a conexão cai */
 const GOODBYE_MS = 300; /* tempo para o aviso de despedida chegar antes de fechar */
@@ -196,14 +195,6 @@ function toast(message) {
   box.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => box.classList.remove("show"), TOAST_MS);
-}
-
-/* ---------- Efeito de "ligar a tela", só na primeira abertura ---------- */
-function playPowerOnEffect() {
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const hero = $("heroScreen");
-  hero.classList.add("power-on");
-  setTimeout(() => hero.classList.remove("power-on"), POWER_ON_MS);
 }
 
 /* ---------- Encerra tudo e volta ao estado inicial ---------- */
@@ -909,7 +900,6 @@ function init() {
   bindHostScreen();
   bindViewerScreen();
   bindPlayer();
-  playPowerOnEffect();
   openFromLink();
 }
 
