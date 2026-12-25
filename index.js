@@ -60,6 +60,7 @@ const MSG = {
   watchEnded: "A transmissão terminou.",
   noAudio:
     "O som não foi capturado. Escolha “Tela inteira” e marque “Compartilhar áudio do sistema”.",
+  connectionLost: "A conexão caiu. Saia da sessão e entre de novo com o mesmo código.",
   keepTabOpen: "Mantenha esta aba aberta durante o filme.",
   inviteIntro:
     "Vem assistir comigo! Abra o Nossa Tela, toque em “Entrar com um código” e digite ",
@@ -136,6 +137,16 @@ async function copyText(text, successMessage) {
     box.remove();
   }
   toast(successMessage);
+}
+
+/* Reconecta ao serviço se a conexão cair. A espera é necessária: o destroy() também emite
+   "disconnected", antes de marcar a sessão como destruída. */
+function keepSignaling(peer) {
+  peer.on("disconnected", () => {
+    setTimeout(() => {
+      if (!peer.destroyed && peer.disconnected) ignoreErrors(() => peer.reconnect());
+    }, 1000);
+  });
 }
 
 /* Mantém a tela do computador/celular acesa durante o filme */
@@ -254,7 +265,7 @@ function goHome() {
 /* ---------- Criar a sessão ---------- */
 
 /* Cria uma sessão com um código novo. Se o código já estiver em uso, tenta outro. */
-function openRoom(attempt = 0) {
+function openRoom(stream, attempt = 0) {
   return new Promise((resolve, reject) => {
     const code = randomCode();
     const peer = new Peer(ROOM_PREFIX + code, PEER_OPTIONS);
@@ -268,6 +279,12 @@ function openRoom(attempt = 0) {
     peer.on("open", () => {
       opened = true;
       clearTimeout(timeout);
+      if (state.stream !== stream) {
+        /* a pessoa voltou ou parou o compartilhamento enquanto o código era gerado */
+        peer.destroy();
+        reject(new Error("cancelled"));
+        return;
+      }
       state.peer = peer;
       state.roomCode = code;
       listenForViewers(peer);
@@ -279,7 +296,7 @@ function openRoom(attempt = 0) {
       clearTimeout(timeout);
       ignoreErrors(() => peer.destroy());
       if (error.type === "unavailable-id" && attempt < MAX_CODE_RETRIES) {
-        resolve(openRoom(attempt + 1));
+        resolve(openRoom(stream, attempt + 1));
       } else {
         reject(error);
       }
@@ -312,7 +329,7 @@ function listenForViewers(peer) {
     conn.on("error", () => {});
   });
 
-  peer.on("disconnected", () => ignoreErrors(() => peer.reconnect()));
+  keepSignaling(peer);
 
   peer.on("error", (error) => {
     if (SERVICE_ERRORS.includes(error.type)) {
@@ -444,8 +461,9 @@ async function startSharing() {
   $("startShare").textContent = "Gerando código…";
 
   try {
-    await openRoom();
+    await openRoom(stream);
   } catch {
+    if (state.stream !== stream) return; /* cancelado: nada a avisar */
     cleanup();
     toast(MSG.roomFailed);
     return;
@@ -586,6 +604,18 @@ function joinRoom(code) {
     clearTimeout(state.joinTimer);
     openStage();
     call.answer();
+    call.peerConnection?.addEventListener("connectionstatechange", () => {
+      if (state.peer !== peer) return;
+      const status = call.peerConnection?.connectionState;
+      if (status === "connected") {
+        setPill("ok", "Assistindo");
+      } else if (status === "disconnected") {
+        setPill("wait", "Conexão instável");
+      } else if (status === "failed") {
+        setPill("wait", "Conexão perdida");
+        toast(MSG.connectionLost);
+      }
+    });
     call.on("stream", showRemoteStream);
     call.on("close", () => {
       if (state.peer !== peer) return;
@@ -594,7 +624,7 @@ function joinRoom(code) {
     });
   });
 
-  peer.on("disconnected", () => ignoreErrors(() => peer.reconnect()));
+  keepSignaling(peer);
 
   peer.on("error", (error) => {
     if (state.peer !== peer) return;
@@ -778,6 +808,11 @@ function bindPlayer() {
   $("muteBtn").addEventListener("click", toggleMute);
   $("vol").addEventListener("input", changeVolume);
   $("fsBtn").addEventListener("click", toggleFullscreen);
+
+  /* no iPhone o volume só muda pelos botões do aparelho: esconde a barra */
+  video.volume = 0.5;
+  setHidden("vol", video.volume !== 0.5);
+  video.volume = 1;
 
   /* janela flutuante: só aparece se o navegador suportar */
   if (document.pictureInPictureEnabled) {
