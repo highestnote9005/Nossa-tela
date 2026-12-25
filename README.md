@@ -33,7 +33,7 @@ Sem cadastro ou instalação de programas adicionais: basta iniciar uma sessão,
 
 **Bibliotecas e recursos externos:**
 - PeerJS 1.5.4, carregado via CDN.
-- Google Fonts: Gloock e Hanken Grotesk.
+- Google Fonts: Bricolage Grotesque e Figtree.
 
 ## ⚙️ Como funciona
 
