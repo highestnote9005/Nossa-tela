@@ -16,7 +16,8 @@ Sem cadastro ou instalação de programas adicionais: basta iniciar uma sessão,
 - **Conexão em tempo real:** comunicação entre os participantes utilizando WebRTC.
 - **Convites compartilháveis:** possibilidade de copiar o convite, o código ou o link direto da sessão.
 - **Player integrado:** controles de volume, áudio, tela cheia e Picture-in-Picture.
-- **Gerenciamento de conexão:** identificação dos estados da sessão, tratamento de erros e tentativas de reconexão.
+- **Gerenciamento de conexão:** identificação dos estados da sessão, tratamento de erros e reconexão automática de quem assiste.
+- **Atalhos:** F ou clique duplo para tela cheia, M para ligar ou desligar o som.
 - **Interface responsiva:** adaptação para diferentes tamanhos de tela.
 
 ## 🛠️ Tecnologias utilizadas
@@ -84,7 +85,7 @@ git clone https://github.com/highestnote9005/Nossa-tela.git
 **2. Entre na pasta**
 
 ```bash
-cd Nossa-Tela
+cd Nossa-tela
 ```
 
 **3. Inicie um servidor local**
