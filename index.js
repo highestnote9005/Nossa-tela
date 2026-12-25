@@ -40,6 +40,9 @@ const JOIN_TIMEOUT_MS = 12000; /* tempo para achar a sessão ao entrar */
 const TOAST_MS = 2600; /* quanto tempo o aviso rápido fica na tela */
 const CONTROLS_HIDE_MS = 2800; /* controles do player somem após este tempo parado */
 const POWER_ON_MS = 2000; /* duração do efeito de "ligar a tela" */
+const RECONNECT_DELAY_MS = 2000; /* pausa antes de tentar reconectar */
+const MAX_RECONNECTS = 4; /* tentativas automáticas depois que a conexão cai */
+const GOODBYE_MS = 300; /* tempo para o aviso de despedida chegar antes de fechar */
 
 /* Qualidade de envio (bits por segundo) */
 const VIDEO_MAX_BITRATE = 8000000;
@@ -59,8 +62,9 @@ const MSG = {
   shareEnded: "Transmissão encerrada.",
   watchEnded: "A transmissão terminou.",
   noAudio:
-    "O som não foi capturado. Escolha “Tela inteira” e marque “Compartilhar áudio do sistema”.",
-  connectionLost: "A conexão caiu. Saia da sessão e entre de novo com o mesmo código.",
+    "O som não foi capturado. Encerre e escolha de novo, marcando a opção de áudio no Chrome ou Edge.",
+  connectionLost: "Não consegui reconectar. Entre de novo com o mesmo código.",
+  replaced: "Outra pessoa entrou na sessão com este código.",
   keepTabOpen: "Mantenha esta aba aberta durante o filme.",
   inviteIntro:
     "Vem assistir comigo! Abra o Nossa Tela, toque em “Entrar com um código” e digite ",
@@ -78,6 +82,8 @@ const state = {
   calls: new Set() /* chamadas de vídeo abertas (só quem transmite) */,
   roomCode: "" /* código da sessão atual */,
   joinTimer: null /* limite de tempo ao entrar (só quem assiste) */,
+  retryTimer: null /* próxima tentativa de reconexão (só quem assiste) */,
+  retries: 0 /* reconexões tentadas desde a última imagem (só quem assiste) */,
   stageShown: false /* a sala de exibição já foi aberta? (só quem assiste) */,
   wakeLock: null /* impede a tela de apagar durante o filme */,
   wantAwake: false,
@@ -224,14 +230,22 @@ function resetViewerScreen() {
   refreshJoinButton();
 }
 
+/* Avisa o outro lado do motivo antes de fechar, para ele não ficar tentando reconectar */
+function sayGoodbye(conn, type) {
+  ignoreErrors(() => conn.send({ type }));
+}
+
 function cleanup() {
   clearTimeout(state.joinTimer);
+  clearTimeout(state.retryTimer);
+  state.retries = 0;
+  const wasHosting = Boolean(state.hostConn);
   closeAllCalls();
 
   if (state.hostConn) {
     const conn = state.hostConn;
     state.hostConn = null;
-    ignoreErrors(() => conn.close());
+    sayGoodbye(conn, "end");
   }
   if (state.stream) {
     state.stream.getTracks().forEach((track) => track.stop());
@@ -240,7 +254,9 @@ function cleanup() {
   if (state.peer) {
     const peer = state.peer;
     state.peer = null;
-    ignoreErrors(() => peer.destroy());
+    const destroy = () => ignoreErrors(() => peer.destroy());
+    if (wasHosting) setTimeout(destroy, GOODBYE_MS);
+    else destroy();
   }
 
   keepAwake(false);
@@ -312,7 +328,9 @@ function listenForViewers(peer) {
       /* só uma pessoa assiste por vez: quem entrou antes é desconectado */
       if (state.hostConn && state.hostConn !== conn) {
         const previous = state.hostConn;
-        ignoreErrors(() => previous.close());
+        /* a mesma pessoa reconectando não precisa de aviso */
+        if (previous.peer !== conn.peer) sayGoodbye(previous, "replaced");
+        setTimeout(() => ignoreErrors(() => previous.close()), GOODBYE_MS);
       }
       state.hostConn = conn;
       sendScreenTo(conn);
@@ -581,59 +599,99 @@ function joinRoom(code) {
   $("joinBtn").textContent = "Entrando…";
   setPill("wait", "Procurando a sessão");
 
+  state.roomCode = code;
   const peer = new Peer(PEER_OPTIONS);
   state.peer = peer;
 
   state.joinTimer = setTimeout(() => showJoinError(MSG.sessionNotFound), JOIN_TIMEOUT_MS);
 
   peer.on("open", () => {
-    const conn = peer.connect(ROOM_PREFIX + code, { reliable: true });
-
-    conn.on("open", () => {
-      clearTimeout(state.joinTimer);
-      openStage();
-    });
-    conn.on("close", () => {
-      if (state.peer === peer) leaveAfterEnd(MSG.watchEnded);
-    });
-    conn.on("error", () => {});
+    /* "open" também dispara quando o serviço reconecta: não abrir um segundo canal */
+    if (!state.hostConn) connectToHost(peer);
   });
 
   /* Quem transmite envia a tela: aceita a chamada (sem enviar nada de volta) */
   peer.on("call", (call) => {
+    if (state.peer !== peer) return;
     clearTimeout(state.joinTimer);
     openStage();
+    closeAllCalls();
+    state.calls.add(call);
     call.answer();
     call.peerConnection?.addEventListener("connectionstatechange", () => {
-      if (state.peer !== peer) return;
+      if (state.peer !== peer || !state.calls.has(call)) return;
       const status = call.peerConnection?.connectionState;
       if (status === "connected") {
+        clearTimeout(state.retryTimer);
+        state.retries = 0;
         setPill("ok", "Assistindo");
       } else if (status === "disconnected") {
         setPill("wait", "Conexão instável");
       } else if (status === "failed") {
-        setPill("wait", "Conexão perdida");
-        toast(MSG.connectionLost);
+        scheduleReconnect(peer);
       }
     });
     call.on("stream", showRemoteStream);
-    call.on("close", () => {
-      if (state.peer !== peer) return;
-      setHidden("waiting", false);
-      setPill("wait", "Conectado");
-    });
   });
 
   keepSignaling(peer);
 
   peer.on("error", (error) => {
     if (state.peer !== peer) return;
-    if (error.type === "peer-unavailable") {
+    if (state.stageShown) {
+      /* já estava assistindo: tenta de novo em vez de desistir */
+      if (error.type === "peer-unavailable") scheduleReconnect(peer);
+    } else if (error.type === "peer-unavailable") {
       showJoinError(MSG.sessionNotFound);
-    } else if (!state.stageShown) {
+    } else {
       showJoinError(MSG.connectFailed);
     }
   });
+}
+
+/* Abre o canal com quem transmite (na entrada e em cada reconexão) */
+function connectToHost(peer) {
+  const conn = peer.connect(ROOM_PREFIX + state.roomCode, { reliable: true });
+  state.hostConn = conn;
+
+  conn.on("open", () => {
+    if (state.hostConn !== conn) return;
+    clearTimeout(state.joinTimer);
+    openStage();
+  });
+  conn.on("data", (data) => {
+    if (state.peer !== peer || state.hostConn !== conn) return;
+    if (data?.type === "end") leaveAfterEnd(MSG.watchEnded);
+    else if (data?.type === "replaced") leaveAfterEnd(MSG.replaced);
+  });
+  /* fechou sem despedida: foi queda de conexão */
+  conn.on("close", () => {
+    if (state.peer === peer && state.hostConn === conn) scheduleReconnect(peer);
+  });
+  conn.on("error", () => {});
+}
+
+/* Tenta voltar sozinho. Depois de MAX_RECONNECTS tentativas, volta para a tela do código. */
+function scheduleReconnect(peer) {
+  clearTimeout(state.retryTimer);
+  if (state.retries >= MAX_RECONNECTS) {
+    leaveAfterEnd(MSG.connectionLost);
+    return;
+  }
+  state.retries += 1;
+  setPill("wait", "Reconectando…");
+  setHidden("waiting", false);
+
+  state.retryTimer = setTimeout(() => {
+    if (state.peer !== peer) return;
+    const previous = state.hostConn;
+    state.hostConn = null;
+    if (previous) ignoreErrors(() => previous.close());
+    closeAllCalls();
+    connectToHost(peer);
+    /* se nada acontecer, conta mais uma tentativa */
+    state.retryTimer = setTimeout(() => scheduleReconnect(peer), JOIN_TIMEOUT_MS);
+  }, RECONNECT_DELAY_MS);
 }
 
 /* Mostra uma mensagem de erro no campo do código e treme as caixinhas */
@@ -740,6 +798,14 @@ function togglePictureInPicture() {
   }
 }
 
+/* Atalhos na sala de exibição: F = tela cheia, M = som */
+function handleShortcut(event) {
+  if (!state.stageShown || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === "f") toggleFullscreen();
+  else if (key === "m") toggleMute();
+}
+
 /* Os controles somem depois de alguns segundos sem mexer e voltam ao mexer */
 let controlsTimer;
 function showControlsTemporarily() {
@@ -808,6 +874,9 @@ function bindPlayer() {
   $("muteBtn").addEventListener("click", toggleMute);
   $("vol").addEventListener("input", changeVolume);
   $("fsBtn").addEventListener("click", toggleFullscreen);
+  video.addEventListener("dblclick", toggleFullscreen);
+  video.addEventListener("volumechange", updateMuteIcon);
+  document.addEventListener("keydown", handleShortcut);
 
   /* no iPhone o volume só muda pelos botões do aparelho: esconde a barra */
   video.volume = 0.5;

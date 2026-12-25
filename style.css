@@ -879,6 +879,7 @@ h2.title {
 
 .screen.idle .controls {
   opacity: 0;
+  pointer-events: none; /* um toque não aciona botões invisíveis */
 }
 
 .ctl {
